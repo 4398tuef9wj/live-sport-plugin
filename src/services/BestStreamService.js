@@ -115,8 +115,11 @@ function checkStream(url, requestBase, fresh = false) {
   return promise;
 }
 
-/** Removes rows proven dead. Anything not answered within the budget is kept. */
-async function dropDeadStreams(streams, baseUrl, budgetMs = LIST_BUDGET_MS) {
+/**
+ * Removes rows proven dead. Rows not answered within the budget are kept, unless
+ * requireProof is set (games that have not started, where most rows are dead).
+ */
+async function dropDeadStreams(streams, baseUrl, { budgetMs = LIST_BUDGET_MS, requireProof = false } = {}) {
   let timer;
   const deadline = new Promise((resolve) => { timer = setTimeout(resolve, budgetMs, 'unknown'); });
   try {
@@ -125,7 +128,7 @@ async function dropDeadStreams(streams, baseUrl, budgetMs = LIST_BUDGET_MS) {
       return url ? Promise.race([checkStream(url, baseUrl), deadline]) : 'unchecked';
     }));
     return {
-      kept: streams.filter((_, index) => states[index] !== 'dead'),
+      kept: streams.filter((_, index) => states[index] !== 'dead' && !(requireProof && states[index] === 'unknown')),
       unsure: states.includes('unknown'),
     };
   } finally {

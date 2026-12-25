@@ -34,10 +34,12 @@ test('hides dead rows, keeps busy, slow and non-HLS rows', async () => {
   state.dead.add('d1'); state.badSegment.add('d2'); state.busy.add('b1'); state.hang.add('h1');
   const rows = ['a1', 'd1', 'd2', 'b1', 'h1'].map((n) => ({ title: n, url: link(n) })).concat({ title: 'web', externalUrl: 'https://x.y' });
   const started = Date.now();
-  const { kept, unsure } = await dropDeadStreams(rows, BASE, 700);
+  const { kept, unsure } = await dropDeadStreams(rows, BASE, { budgetMs: 700 });
   expect(unsure).toBe(true);
   expect(kept.map((r) => r.title)).toEqual(['a1', 'b1', 'h1', 'web']);
   expect(Date.now() - started).toBeLessThan(1500);
+  const strict = await dropDeadStreams(rows, BASE, { budgetMs: 300, requireProof: true });
+  expect(strict.kept.map((r) => r.title)).toEqual(['a1', 'web']);
 });
 
 test('best stream skips dead sources and fails over when the chosen one dies', async () => {

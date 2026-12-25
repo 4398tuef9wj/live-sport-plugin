@@ -2399,7 +2399,9 @@ async function handleStream(type, id, config) {
   // Replays and episodes are excluded: their rows are different content.
   // Rows proven dead are hidden first; rows that could not be checked in time stay.
   const listedBefore = streams.length;
-  const { kept: alive, unsure } = await dropDeadStreams(streams, BASE_URL);
+  const { kept: alive, unsure } = await dropDeadStreams(streams, BASE_URL, {
+    requireProof: !isReplayRequest && !isTvChannel && Number(match.date) > Date.now() + PREMATCH_LEAD_MS
+  });
   if (alive.length !== listedBefore) {
     console.log(`[streams.js] Hid ${listedBefore - alive.length} dead stream(s) for ${matchId}`);
     streams.length = 0;
