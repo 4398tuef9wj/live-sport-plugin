@@ -84,7 +84,7 @@ describe('Manifest Proxy Web-Ready Stream Normalization (Issue #42)', () => {
     expect(res).toBeDefined();
     expect(Array.isArray(res.streams)).toBe(true);
 
-    const dlv = res.streams.find(s => s.url && s.url.includes('/api/manifest'));
+    const dlv = res.streams.find(s => s.url && s.url.includes('/api/manifest') && !s.url.includes('/api/manifest/best/'));
     expect(dlv).toBeDefined();
     expect(dlv.behaviorHints.notWebReady).toBe(false);
     expect(dlv.behaviorHints.proxyHeaders).toEqual({

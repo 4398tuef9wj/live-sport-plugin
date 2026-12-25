@@ -1,4 +1,6 @@
 const container = require('./container');
+const SportsProfile = require('./services/SportsProfile');
+const { BEST_PATH, normalizeCandidateUrl, dropDeadStreams } = require('./services/BestStreamService');
 const ChannelCountryService = require('./services/ChannelCountryService');
 const ChannelIdentityService = require('./services/ChannelIdentityService');
 const { withRetry, isTransientStatus, isTransientError, createAttemptTimeoutError } = require('./services/retry');
@@ -1813,7 +1815,7 @@ async function handleStream(type, id, config) {
   const liveSelectedLanguages = !isReplayRequest
     ? parseSelectedLanguages(hasLiveLanguagesConfig ? config.liveLanguages : config?.languages)
     : [];
-  const strictLanguageSet = (!isReplayRequest && config?.languageFilter === 'only' && liveSelectedLanguages.length > 0)
+  const strictLanguageSet = SportsProfile.enabled() ? new Set([ENGLISH]) : (!isReplayRequest && config?.languageFilter === 'only' && liveSelectedLanguages.length > 0)
     ? new Set(liveSelectedLanguages)
     : null;
   const languagePriorities = isReplayRequest
@@ -2392,13 +2394,24 @@ async function handleStream(type, id, config) {
 
 
 
-  // Pinned donation link: unshifted to index 0 so it appears at the top of every match
-  const donationUrl = process.env.DONATION_URL || '/donate';
-  if (streams.length > 0 && donationUrl && donationUrl !== 'disabled' && donationUrl !== 'false') {
+  // Homelab fork: the upstream donation row is replaced by a one-tap entry that
+  // resolves to the best working source when it is opened (BestStreamService).
+  // Replays and episodes are excluded: their rows are different content.
+  // Rows proven dead are hidden first; rows that could not be checked in time stay.
+  const listedBefore = streams.length;
+  const { kept: alive, unsure } = await dropDeadStreams(streams, BASE_URL);
+  if (alive.length !== listedBefore) {
+    console.log(`[streams.js] Hid ${listedBefore - alive.length} dead stream(s) for ${matchId}`);
+    streams.length = 0;
+    streams.push(...alive);
+  }
+  if (type === 'tv' && !episodeIndex && !isReplayRequest &&
+      streams.some(s => normalizeCandidateUrl(s.url, BASE_URL))) {
     streams.unshift({
-      name: '🧿 Support Us',
-      title: '❤️ Help keep servers & streams alive\nTap to open Donation Center (Buy Me a Coffee / Crypto)',
-      externalUrl: donationUrl
+      name: '⭐ Best Stream',
+      title: '▶️ Plays the best working source\nSkips dead links automatically',
+      url: `${BASE_URL}${BEST_PATH}${encodeURIComponent(id)}.m3u8`,
+      behaviorHints: { notWebReady: false, bingeGroup: `nuvio_sport_${matchId}_best` }
     });
   }
 
@@ -2407,7 +2420,7 @@ async function handleStream(type, id, config) {
   // A partial list must not pin missing high-quality sources for 30 seconds
   // while their background work is still pending or temporarily deferred.
 
-  const partialResolution = inFlight.some(state => state.inconclusive || !state.settled);
+  const partialResolution = unsure || inFlight.some(state => state.inconclusive || !state.settled);
   return {
     streams,
     cacheMaxAge: partialResolution ? 2 : 30,

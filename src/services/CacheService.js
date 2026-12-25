@@ -1,6 +1,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { applyProfile } = require('./SportsProfile');
 
 const CACHE_SCHEMA_VERSION = 4;
 
@@ -190,7 +191,7 @@ class CacheService {
         // reference holds it, so adopting it (minus null rows, matching the old
         // _clone's .filter(Boolean)) is observationally identical and skips one
         // full-catalog clone per disk reload.
-        this.cachedMatches = parsed.matches.filter(Boolean);
+        this.cachedMatches = applyProfile(parsed.matches.filter(Boolean));
         this.lastFetchTime = parsed.timestamp || stats.mtimeMs;
         this.lastDiskMtime = stats.mtimeMs;
         this._hasDiskSnapshot = true;
@@ -307,6 +308,7 @@ class CacheService {
   }
 
   setMatches(matches) {
+    matches = applyProfile(matches);
     this.cachedMatches = this._clone(matches);
     this.lastFetchTime = Date.now();
     this.rev++;

@@ -142,10 +142,12 @@ function buildManifestProxyUrl(upstreamUrl, opts = {}) {
 }
 
 function rewriteHlsUri(segmentUri, manifestUrl, opts = {}) {
-  const { referer = '', origin = '', absoluteAddonBaseUrl = '' } = opts;
+  const { referer = '', origin = '', userAgent = '', absoluteAddonBaseUrl = '' } = opts;
   const absoluteUrl = resolveSegmentUrl(segmentUri, manifestUrl);
 
-  if (absoluteUrl.includes('.m3u8')) {
+  // isVariant: the line after #EXT-X-STREAM-INF is a playlist even when its URL
+  // has no .m3u8 extension (SportsBite /v/<token>).
+  if (opts.isVariant || absoluteUrl.includes('.m3u8')) {
     if (typeof opts.toPlaylistUrl === 'function') {
       return opts.toPlaylistUrl(absoluteUrl, opts);
     }
@@ -184,13 +186,24 @@ function rewriteHlsUri(segmentUri, manifestUrl, opts = {}) {
     return absoluteUrl;
   }
 
-  // Plain MPEG-TS segments stream directly from the upstream CDN (0 VPS bandwidth bleeding).
+  // Plain MPEG-TS segments stream directly from the upstream CDN by default.
+  // For header-gated CDNs (and players such as Roku/Web Video Caster that
+  // cannot attach behaviorHints.proxyHeaders), PROXY_PLAIN_TS=on routes every
+  // media segment through our own /api/hlschunk endpoint instead.
   const isPureDisguisedTs = absoluteUrl.includes('.png') || absoluteUrl.includes('.webp') || absoluteUrl.includes('.js');
-  if (isPureDisguisedTs && !absoluteUrl.includes('.ts')) {
-    return absoluteUrl + '#.ts';
+  const directTsUrl = isPureDisguisedTs && !absoluteUrl.includes('.ts') ? absoluteUrl + '#.ts' : absoluteUrl;
+
+  const proxyPlainTs = ['1', 'true', 'on', 'yes'].includes(String(process.env.PROXY_PLAIN_TS || '').trim().toLowerCase());
+  if (proxyPlainTs && !absoluteUrl.includes('/api/hlschunk')) {
+    const cleanUrl = absoluteUrl.replace(/#\.ts$/i, '');
+    let chunkPath = `/api/hlschunk?url=${encodeURIComponent(cleanUrl)}`;
+    if (referer) chunkPath += `&referer=${encodeURIComponent(referer)}`;
+    if (origin) chunkPath += `&origin=${encodeURIComponent(origin)}`;
+    if (userAgent) chunkPath += `&hlsua=${encodeURIComponent(userAgent)}`;
+    return absoluteAddonBaseUrl ? new URL(chunkPath, absoluteAddonBaseUrl).toString() : chunkPath;
   }
 
-  return absoluteUrl;
+  return directTsUrl;
 }
 
 /**
@@ -280,6 +293,7 @@ function rewriteHlsPlaylist(manifestBody, manifestUrl, opts = {}) {
   const rewritten = [];
   let currentDuration = null;
   let hasPrecedingByteRange = false;
+  let expectVariant = false;
 
   const requiresByteRange = segmentAddressMode() !== 'proxy' && lines.some(l => {
     const t = l.trim();
@@ -326,6 +340,7 @@ function rewriteHlsPlaylist(manifestBody, manifestUrl, opts = {}) {
     }
 
     if (trimmed.startsWith('#')) {
+      if (trimmed.startsWith('#EXT-X-STREAM-INF')) expectVariant = true;
       const rewrittenTag = rewriteHlsTagUris(line, manifestUrl, opts);
       if (rewrittenTag !== line) {
         rewritten.push(rewrittenTag);
@@ -378,8 +393,9 @@ function rewriteHlsPlaylist(manifestBody, manifestUrl, opts = {}) {
     // URI line
     const absoluteUrl = resolveSegmentUrl(trimmed, manifestUrl);
 
-    if (absoluteUrl.includes('.m3u8')) {
-      rewritten.push(rewriteHlsUri(trimmed, manifestUrl, opts));
+    if (expectVariant || absoluteUrl.includes('.m3u8')) {
+      rewritten.push(rewriteHlsUri(trimmed, manifestUrl, { ...opts, isVariant: expectVariant }));
+      expectVariant = false;
       currentDuration = null;
       hasPrecedingByteRange = false;
       continue;

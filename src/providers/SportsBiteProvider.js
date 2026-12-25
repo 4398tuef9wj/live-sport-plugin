@@ -134,9 +134,14 @@ class SportsBiteProvider extends BaseProvider {
           const decoded = Buffer.from(atobMatch[1], 'base64').toString('utf8');
           if (decoded) {
             const relPath = decoded.replace(/^\/+/, '');
+            // Current embeds carry the playlist path itself (/k/<token>). The
+            // older /selfhost/cdn/ form answers 410 for these.
+            if (/^k\/[A-Za-z0-9_-]+$/.test(relPath)) variantUrl = `https://sportsbite.org/${relPath}`;
             // Convert /selfhost/play/<slug> or similar to variant playlist URL
+            else {
             const slug = relPath.replace(/^selfhost\/play\//, '').replace(/^selfhost\/embed\//, '');
             variantUrl = `https://sportsbite.org/selfhost/cdn/${slug}.m3u8?cdn=1`;
+            }
           }
         } catch (_) {}
       }

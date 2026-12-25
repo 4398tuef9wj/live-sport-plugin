@@ -649,6 +649,7 @@
             <div class="meta">${isLive ? '<span class="live-badge">Live</span>' : ''}${category ? `<span class="sport-chip">${sportIcon}<span class="txt">${escapeHtml(category)}</span></span>` : ''}${hasLogo ? `<img class="logo" src="${meta.logo}" alt="">` : ''}</div>
             <div class="title">${escapeHtml(cleanName)}</div>
             <div class="desc">${descLines.join('<br>')}</div>
+            <a href="/play/${encodeURIComponent(meta.id)}" onclick="event.stopPropagation()" style="align-self:flex-start;display:inline-flex;align-items:center;gap:6px;margin-top:8px;padding:8px 12px;border-radius:999px;background:#dc2626;color:#fff;font:700 13px/1 var(--font-sans);text-decoration:none">▶ Watch best</a>
           </div>
           <div class="cells" aria-hidden="true">
             <span class="cell cell-league">${ICONS.trophy}<span>${escapeHtml(league)}</span></span>

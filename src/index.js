@@ -26,6 +26,7 @@ const path = require('path');
 const { builder } = require('./manifest');
 const { handleCatalog, handleMeta, isReplayMatch } = require('./catalog');
 const { handleStream } = require('./streams');
+const SportsProfile = require('./services/SportsProfile');
 const { PORT, BASE_URL, STREAM_BASE_URL, getRequestBaseUrl, getLocalIp } = require('./config');
 const { isLocalDirectRequest } = require('./services/localRequest');
 const container = require('./container');
@@ -972,6 +973,8 @@ app.use(require('./routes/embed'));
 app.use(require('./routes/dash'));
 // Internal resolver cache APIs are used directly over loopback by cluster workers.
 // Only the resolver's stream and health endpoints may cross the public /api proxy.
+// Homelab fork: before the gate, which would 404 /api/manifest/best/*.
+app.use(require('./routes/play'));
 app.use('/api', require('./services/PublicResolverApiGate'));
 app.use('/api', require('./services/ResolverTrustPolicy').createResolverTrustGate());
 // Do not route new requests to a port where this worker observed that its
@@ -1213,6 +1216,14 @@ app.get('/:config?/manifest.json', (req, res, next) => {
     if (!newManifest.catalogs.some((c) => c.id === extra.id)) newManifest.catalogs.push(extra);
   }
   
+  if (SportsProfile.enabled()) {
+    if (typeof parsedConfig.sports !== 'string' || parsedConfig.sports === 'all') parsedConfig.sports = SportsProfile.SPORTS.join(',');
+    for (const c of newManifest.catalogs) {
+      if (c.id === 'nuvio_sports_motorsport') c.name = '🏎️ Formula 1';
+      if (c.id === 'nuvio_sports_networks') c.name = '📺 US Sports & F1 TV';
+      for (const e of c.extra || []) if (e.name === 'genre' && Array.isArray(e.options)) e.options = SportsProfile.GENRES;
+    }
+  }
   newManifest.catalogs = filterCatalogsBySports(newManifest.catalogs, parsedConfig.sports);
   
   // Remove teams catalog if the user hasn't configured any teams

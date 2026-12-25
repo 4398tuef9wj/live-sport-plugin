@@ -8,6 +8,7 @@ const express = require('express');
 const http = require('http');
 const https = require('https');
 const { checkOutboundUrl, rejectBlockedUrl } = require('../services/OutboundUrlGuard');
+const { pipeline } = require('stream');
 const router = express.Router();
 
 const hlsChunkHttpsAgent = new https.Agent({
@@ -24,6 +25,11 @@ const hlsChunkHttpAgent = new http.Agent({
   maxFreeSockets: 20,
   timeout: 15000
 });
+
+// Bound how many upstream media bytes can pass through /api/hlschunk at once.
+// This protects home upload bandwidth when the public add-on URL is shared.
+const MAX_HLSCHUNK_CONCURRENT = Math.max(1, parseInt(process.env.MAX_HLSCHUNK_CONCURRENT || '8', 10) || 8);
+let activeHlsChunks = 0;
 
 // Range-aware MP4 proxy for ok.ru direct video files
 // ─── /api/fastmp4 — parallel-range MP4 proxy ─────────────────────────────
@@ -334,54 +340,98 @@ router.get('/api/hlschunk', async (req, res) => {
   const targetUrl = req.query.url;
   const referer = req.query.referer;
   const origin = req.query.origin;
+  const hlsUserAgent = req.query.hlsua;
   if (!targetUrl) return res.status(400).send('Missing url');
 
-  // SSRF gate — must run before client.get() below. Marked async only for this
-  // await; the streaming path itself is untouched.
+  if (typeof targetUrl !== 'string') return res.status(400).send('Invalid url');
+  if (activeHlsChunks >= MAX_HLSCHUNK_CONCURRENT) {
+    res.setHeader('Retry-After', '2');
+    return res.status(503).send('Too many concurrent stream segments');
+  }
+
+  // Claim the slot before the first await so a burst cannot pass the cap.
+  activeHlsChunks += 1;
+  let released = false;
+  const releaseChunk = () => {
+    if (released) return;
+    released = true;
+    activeHlsChunks = Math.max(0, activeHlsChunks - 1);
+  };
+  res.on('finish', releaseChunk);
+  res.on('close', releaseChunk);
+
+  // SSRF gate: must run before every client.get() below, redirects included.
   const verdict = await checkOutboundUrl(targetUrl);
   if (!verdict.ok) return rejectBlockedUrl(res, verdict, 'HLSChunk');
+  if (res.destroyed) return releaseChunk();
 
   try {
-    const parsed = new URL(targetUrl);
-    const isHttps = parsed.protocol === 'https:';
-    const client = isHttps ? https : http;
-    const agent = isHttps ? hlsChunkHttpsAgent : hlsChunkHttpAgent;
-
     const headers = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36'
+      'User-Agent': hlsUserAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36',
+      'Accept': '*/*',
+      'Sec-Fetch-Site': 'cross-site',
+      'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Dest': 'empty'
     };
     if (referer) headers['Referer'] = referer;
     if (origin) headers['Origin'] = origin;
     if (req.headers['range']) headers['Range'] = req.headers['range'];
 
-    const upstreamReq = client.get(targetUrl, {
-      agent,
-      headers,
-      timeout: 15000
-    }, upstreamRes => {
-      res.status(upstreamRes.statusCode);
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Content-Type', 'video/mp2t');
-
-      const uncloakStream = createSegmentUncloakStream();
-      upstreamRes.pipe(uncloakStream).pipe(res);
+    let upstreamReq = null;
+    res.on('close', () => {
+      if (upstreamReq && !upstreamReq.destroyed) upstreamReq.destroy();
     });
 
-    upstreamReq.on('timeout', () => {
-      upstreamReq.destroy(new Error('Upstream timeout'));
-    });
-
-    upstreamReq.on('error', err => {
-      console.error('[HLSChunk] Upstream request error:', err.message);
-      if (!res.headersSent) res.status(502).send('Upstream error');
-    });
-
-    req.on('close', () => {
-      if (!upstreamReq.destroyed) upstreamReq.destroy();
-    });
+    const requestUpstream = (url, redirectsLeft) => {
+      const isHttps = new URL(url).protocol === 'https:';
+      upstreamReq = (isHttps ? https : http).get(url, {
+        agent: isHttps ? hlsChunkHttpsAgent : hlsChunkHttpAgent,
+        headers,
+        timeout: 15000
+      }, async upstreamRes => {
+        const status = upstreamRes.statusCode;
+        if ([301, 302, 303, 307, 308].includes(status) && upstreamRes.headers.location) {
+          upstreamRes.resume();
+          try {
+            const next = new URL(upstreamRes.headers.location, url).toString();
+            const allowed = redirectsLeft > 0 ? await checkOutboundUrl(next) : { ok: false, reason: 'too_many_redirects' };
+            if (res.destroyed) return;
+            if (!allowed.ok) return rejectBlockedUrl(res, allowed, 'HLSChunk');
+            return requestUpstream(next, redirectsLeft - 1);
+          } catch (_) {
+            if (!res.headersSent) res.status(502).send('Upstream error');
+            return;
+          }
+        }
+        res.status(status);
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        if (status >= 400) {
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          upstreamRes.resume();
+          return res.end();
+        }
+        res.setHeader('Content-Type', 'video/mp2t');
+        // pipeline tears the response down if the CDN drops mid-segment. A bare
+        // pipe left the player waiting and the concurrency slot occupied.
+        pipeline(upstreamRes, createSegmentUncloakStream(), res, err => {
+          if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error('[HLSChunk] Stream error:', err.message);
+        });
+      });
+      upstreamReq.on('timeout', function () {
+        this.destroy(new Error('Upstream timeout'));
+      });
+      upstreamReq.on('error', err => {
+        if (res.destroyed) return;
+        console.error('[HLSChunk] Upstream request error:', err.message);
+        if (!res.headersSent) res.status(502).send('Upstream error');
+        else res.destroy();
+      });
+    };
+    requestUpstream(targetUrl, 3);
   } catch (e) {
     console.error('[HLSChunk] Error:', e.message);
     if (!res.headersSent) res.status(500).send('Proxy error');
+    releaseChunk();
   }
 });
 

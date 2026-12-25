@@ -28,30 +28,14 @@ describe('Donation Modal & Pinned Stream Wiring', () => {
     expect(html).toContain('checkDonateParam');
   });
 
-  test('handleStream pins donation link at index 0 when streams are present', async () => {
-    delete process.env.DONATION_URL;
-    jest.spyOn(container.resolve('replayzoneProvider'), 'resolveStream').mockResolvedValue([
-      { name: '1080p Stream', title: 'Stream 1', url: '/api/fastmp4?url=test', behaviorHints: { notWebReady: false } }
-    ]);
-
-    const res = await handleStream('tv', 'nuvio_sport_test_match_1', {});
-    expect(res).toBeDefined();
-    expect(Array.isArray(res.streams)).toBe(true);
-    expect(res.streams.length).toBe(2);
-    expect(res.streams[0].name).toBe('🧿 Support Us');
-    expect(res.streams[0].externalUrl).toBe('/donate');
-    expect(res.streams[1].name).toBe('⚡ Direct Stream');
-  });
-
-  test('handleStream respects custom DONATION_URL environment variable', async () => {
+  test('homelab fork never lists a donation row, even when DONATION_URL is set', async () => {
     process.env.DONATION_URL = 'https://buymeacoffee.com/rajodedara';
     jest.spyOn(container.resolve('replayzoneProvider'), 'resolveStream').mockResolvedValue([
       { name: '1080p Stream', title: 'Stream 1', url: '/api/fastmp4?url=test', behaviorHints: { notWebReady: false } }
     ]);
 
     const res = await handleStream('tv', 'nuvio_sport_test_match_1', {});
-    expect(res.streams[0].name).toBe('🧿 Support Us');
-    expect(res.streams[0].externalUrl).toBe('https://buymeacoffee.com/rajodedara');
+    expect(res.streams.map(s => s.name)).toEqual(['⚡ Direct Stream']);
     delete process.env.DONATION_URL;
   });
 
