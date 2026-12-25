@@ -4,6 +4,12 @@ const { prewarmMatch } = require('./streams');
 const { BASE_URL } = require('./config');
 const imageService = require('./services/ImageService');
 const { parseTimezone } = require('./timezone');
+
+// Homelab fork: zone for kickoff times when the install link sets none.
+const DEFAULT_ZONE = (() => {
+  const zone = (process.env.DEFAULT_TIMEZONE || '').trim() || 'UTC';
+  try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return zone; } catch (_) { return 'UTC'; }
+})();
 const { getMatchTier } = require('./services/MainstreamRankingService');
 const { extractTeamsFromTitle } = require('./services/TeamNameExtractor');
 const { filterReplayMatches } = require('./services/ReplayFilterService');
@@ -36,7 +42,7 @@ function formatKickoffForCard(dateValue, config) {
   const ko = getKickoff(dateValue);
   if (!ko || isNaN(ko)) return '';
   try {
-    const zone = (config && config.timezone) || 'UTC';
+    const zone = (config && config.timezone) || DEFAULT_ZONE;
     return new Date(ko).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: zone });
   } catch (_) {
     return '';
@@ -735,7 +741,7 @@ function mapMatchToMetaPreview(match, config = {}, reqType = 'tv') {
           // a time and a calendar day that belonged to different days (7-8h split
           // on the America/Los_Angeles deploy). Both now default to UTC.
           const configuredZone = config && config.timezone;
-          const displayZone = configuredZone || 'UTC';
+          const displayZone = configuredZone || DEFAULT_ZONE;
           options.timeZone = displayZone;
           dateOptions.timeZone = displayZone;
 
