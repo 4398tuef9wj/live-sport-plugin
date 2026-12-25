@@ -30,6 +30,12 @@ Base: upstream `rajhodedara/live-sport-plugin` at commit `61d8207` (2026-12-14).
    - `/api/hlschunk`: follows up to 3 redirects (each through the SSRF gate), tears down when the CDN drops mid-segment, claims its concurrency slot before the first await.
    - Tests: `tests/homelabFork.test.js`. Upstream tests `ak47PlayerHeaderChain`, `pr61PlaybackScenarios`, `recoveryCanonicalIdentity` and `replayHubs` fail by design: they expect no Best row or a donation row.
 
+6. **Games with no streams or the wrong day**
+   - `src/services/EventId.js`: ids containing colons (`cdn_daddy:<date>:<teams>`) were cut at the first colon, so those games listed no streams.
+   - `CdnLiveProvider`: US night games in `daddy:` rows were dated 24 h early and showed as live the night before.
+   - Before kickoff only rows proven to work are listed.
+   - Set `MATCHES_CACHE_PATH` to a mounted path, or the game list is empty for about a minute after each rebuild.
+
 ## Deploy
 
 Build with the repository Dockerfile and set:
@@ -40,6 +46,7 @@ APP_SECRET=<random 32-byte hex>
 PROXY_PLAIN_TS=on
 MAX_HLSCHUNK_CONCURRENT=8
 SPORTS_PROFILE=us-f1
+MATCHES_CACHE_PATH=/app/data/matches_cache.json
 ```
 
 `PROXY_PLAIN_TS=on` sends all video through your server: about 3 to 8 Mbps of upload per viewer. The add-on has no login.

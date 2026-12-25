@@ -1810,7 +1810,7 @@ async function handleMeta(type, id, config) {
     return buildReplayHubMeta(id, config);
   }
 
-  const matchId = id.replace('nuvio_sport_', '').split(':')[0];
+  const { matchId } = require('./services/EventId').parseEventId(id.replace('nuvio_sport_', ''));
   const cacheService = container.resolve('cacheService');
   const match = cacheService.findMatch(matchId);
 

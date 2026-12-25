@@ -89,3 +89,20 @@ test('profile keeps US leagues, F1 and English sources only', () => {
   const drop = [m('cricket', 'IPL', 'A vs B'), m('basketball', 'NBL', 'Sydney Kings vs. Illawarra Hawks'), m('motorsport', 'Formula 1', 'F1 Academy Dutch'), m('motorsport', 'NASCAR', 'Race'), m('networks', '', 'ESPN Deportes'), m('networks', '', 'ESPN', 'Dutch')];
   expect(applyProfile([...keep, ...drop])).toEqual(keep);
 });
+
+test('event ids containing colons keep the whole id; only episode suffixes are cut', () => {
+  const { parseEventId } = require('../src/services/EventId');
+  expect(parseEventId('cdn_daddy:2026-12-25:a-b')).toEqual({ matchId: 'cdn_daddy:2026-12-25:a-b', episodeIndex: null, isHubEpisode: false });
+  expect(parseEventId('cdn_daddy:2026-12-25:a-b:1:2')).toMatchObject({ matchId: 'cdn_daddy:2026-12-25:a-b', episodeIndex: 2 });
+  expect(parseEventId('rz_x:hub_1:3')).toEqual({ matchId: 'rz_x', episodeIndex: 3, isHubEpisode: true });
+  expect(parseEventId('dami_1')).toMatchObject({ matchId: 'dami_1', episodeIndex: null });
+});
+
+test('US night games from the daddy schedule land on the right day', async () => {
+  const CdnLiveProvider = require('../src/providers/CdnLiveProvider');
+  const provider = new CdnLiveProvider({ circuitBreaker: { wrapSync: () => ({ fire: async () => ({}) }) } });
+  const row = (gameID, tournament, start) => ({ gameID, tournament, start, status: 'NS', homeTeam: gameID.split(':')[2], awayTeam: 'Z', channels: [{}] });
+  provider.fetchMain = { fire: async () => ({ 'cdn-live-tv': { NFL: [row('daddy:2026-12-25:night', 'NFL', '2026-12-25 01:15'), row('daddy:2026-12-25:day', 'NFL', '2026-12-25 18:00')], Basketball: [row('daddy:2026-12-25:nbl', 'NBL', '2026-12-25 05:30')] } }) };
+  const at = Object.fromEntries((await provider.getEventMatches()).filter((m) => m.id.startsWith('cdn_daddy')).map((m) => [m.id.split(':')[2], new Date(Number(m.date)).toISOString().slice(0, 16)]));
+  expect(at).toEqual({ night: '2026-12-26T01:15', day: '2026-12-25T18:00', nbl: '2026-12-25T05:30' });
+});

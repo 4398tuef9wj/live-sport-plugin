@@ -63,6 +63,19 @@ function tokenExpiry(url) {
   }
 }
 
+/**
+ * "daddy:<date>:..." rows combine the US schedule date with a UTC clock time, so
+ * US evening games (00:00-07:59 UTC, really the next day) come out 24 h early
+ * and look live the night before.
+ */
+function correctUsNightStart(item, startMs) {
+  const day = /^daddy:(\d{4}-\d{2}-\d{2}):/.exec(String(item.gameID || ''));
+  if (!startMs || !day || !/\b(?:NFL|NBA|WNBA|NHL|MLB|NCAA\w*)\b/i.test(String(item.tournament || ''))) return startMs;
+  const start = new Date(startMs);
+  if (start.toISOString().slice(0, 10) !== day[1] || start.getUTCHours() >= 8) return startMs;
+  return startMs + 24 * 60 * 60 * 1000;
+}
+
 class CdnLiveProvider extends BaseProvider {
   constructor(opts) {
     super(opts);
@@ -263,7 +276,7 @@ class CdnLiveProvider extends BaseProvider {
           if (item.status === 'live' || item.status === 'in') status = 'live';
 
           const rawStart = item.start ? String(item.start).trim() : '';
-          const parsedStart = rawStart ? parseTimezone(rawStart, 'UTC') : null;
+          const parsedStart = rawStart ? correctUsNightStart(item, parseTimezone(rawStart, 'UTC')) : null;
           const isDateOnly = Boolean(rawStart) && /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(rawStart);
           const kickoffVerified = Boolean(parsedStart && parsedStart > 0 && !isDateOnly && /\d{1,2}:\d{2}|^\d+$/.test(rawStart));
           const matchTime = parsedStart || Date.now();
