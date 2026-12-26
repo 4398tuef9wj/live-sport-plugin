@@ -1,6 +1,6 @@
 'use strict';
 
-/** Second opinion from the small picture model in vision/. Optional: null when absent or slow. */
+/** The small picture model in vision/, which tells commercials from the game. Optional: null when absent or slow. */
 const SIDE = 224;
 const PICTURE_BYTES = SIDE * SIDE * 3;
 const TIMEOUT_MS = 4000;
@@ -19,7 +19,7 @@ async function scores(pictures) {
     return Array.isArray(body.scores) && body.scores.length === pictures.length ? body.scores : null;
   } catch (error) {
     restUntil = Date.now() + REST_MS;
-    console.warn(`[noads] picture model unavailable, using the scoreboard alone: ${error.message}`);
+    console.warn(`[noads] picture model unavailable, showing everything: ${error.message}`);
     return null;
   }
 }

@@ -44,11 +44,12 @@ Base: upstream `rajhodedara/live-sport-plugin` at commit `61d8207` (2026-12-14).
    - Betting and talk channels listed under a game go last and are never picked as Best Stream.
 
 8. **Best Stream w/ No Commercials (`NO_ADS=on`, needs ffmpeg)**
-   - `src/services/noads/`: NFL and NBA only. The server learns where the scoreboard is, and covers any stretch of 35 s or more without it. About a minute behind live.
-   - Shows the game when unsure: before a scoreboard is known, after 5 minutes without one, and for unsupported streams.
-   - `NO_ADS_MAX_GAMES` (2) games at once; further games get the plain Best Stream. `NO_ADS_LIBRARY=/app/data/scoreboards.json` remembers scoreboards between games.
-
-   - `BreakJudge.js` holds the rules. `vision/` is an optional CLIP ViT-B/32 service (`NO_ADS_VISION_URL`), asked only while the scoreboard is missing or unknown. Without it the scoreboard decides alone.
+   - `src/services/noads/`: NFL and NBA only. A small picture model (CLIP ViT-B/32 in `vision/`, `NO_ADS_VISION_URL`) looks at the keyframes and alone decides what is a commercial. About 45 s behind the source.
+   - `BreakJudge.js` holds the rules: 22 s of commercials start the cover, 20 s of game end it, both from the start of that stretch. Shorter network promos inside a break stay covered.
+   - `SecondOpinion.js` (optional): when the picture model is unsure, one 2x2 picture goes to a decision model behind `/v1/decisions` (LiteLLM): `NO_ADS_SECOND_URL`, `NO_ADS_SECOND_MODEL`, `NO_ADS_SECOND_KEY`, at most `NO_ADS_SECOND_MAX_CALLS` (1500) a game. Without an answer in 4 s the picture model decides. About 300 questions per NFL game.
+   - Shows the game when the model does not answer, and for unsupported streams.
+   - `NO_ADS_MAX_GAMES` (2) games at once; further games get the plain Best Stream.
+   - `NO_ADS_SCOREBOARD=on` brings back the older scoreboard detector (`NO_ADS_LIBRARY` remembers scoreboards). Off by default: it once learned a pregame graphic and hid the national anthem.
    - Runs only while someone plays the row; stops 45 s after the last viewer.
    - The cover is a bouncing "Be right back" (`bounce()` in `NoAdsService.js`).
 

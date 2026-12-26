@@ -93,14 +93,36 @@ test('without the model: short gaps are shown, long gaps covered from their star
 
 test('with the model: a break is covered from its first commercial, live moments before it stay', () => {
   const feed = feeder(new BreakJudge());
-  feed(3, true, null);
+  feed(130, true, null);
   const arena = feed(4, false, -6);
-  const ads = feed(8, false, 7);
+  const ads = feed(13, false, 7);
   all(arena, false);
-  all(ads, true);
   const promo = feed(6, false, -3); // the network's own dunks inside the break
-  all(promo, true);
   all(feed(2, true), false);
+  all(ads, true);
+  all(promo, true);
+});
+
+test('live pictures behind a wrongly learned scoreboard come back (tonight: the anthem)', () => {
+  const feed = feeder(new BreakJudge());
+  feed(35, true); // a pregame graphic, on screen 70 s
+  const ads = feed(15, false, 6);
+  const anthem = [-3, -4, -3, 2, -1, -3, -5, -3, -2, -1, -3, -2, -3, -3, 4, -1, -2, -1, -2, -2].flatMap((vote) => feed(1, false, vote));
+  feed(1, true);
+  all(ads, true);
+  all(anthem, false);
+});
+
+test('a proven scoreboard: promos inside a break stay covered, a long live stretch does not', () => {
+  const judge = new BreakJudge(); const feed = feeder(judge);
+  feed(150, true);
+  feed(13, false, 6);
+  const promo = feed(12, false, -3);
+  feed(5, false, 6);
+  const live = feed(30, false, -4);
+  feed(1, true);
+  all(promo, true);
+  all(live, false);
 });
 
 test('with the model: play without a scoreboard is never hidden, however long', () => {
@@ -122,12 +144,30 @@ test('with the model: ads are covered before a scoreboard is known, and play bri
   all(game.slice(0, 5), false); // the newest 30 s stay open
 });
 
+test('model alone: promo inside a break stays covered, sponsor clip in play stays visible, no answer shows the game', () => {
+  const feed = feeder(new BreakJudge());
+  const play = feed(30, null, -5);
+  const clip = feed(8, null, 6); // also a 16 s full-screen statistic
+  const more = feed(30, null, -5);
+  const ads = feed(13, null, 6);
+  const promo = feed(7, null, -3);
+  const rest = feed(10, null, 6);
+  const back = feed(20, null, -5);
+  [play, clip, more, back.slice(0, 10)].forEach((parts) => all(parts, false));
+  [ads, promo, rest].forEach((parts) => all(parts, true));
+  feed(20, null, -5);
+  feed(13, null, 6);
+  const down = feed(10, null, null);
+  all(down.slice(5), false);
+});
+
 test('halftime: after five minutes only what looks like commercials is covered', () => {
   const feed = feeder(new BreakJudge());
   feed(2, true);
   feed(MAX_BREAK_S / 2, false, 6);
   const studio = feed(30, false, -4);
   const more = feed(15, false, 6);
+  feed(1, true);
   all(studio.slice(0, 20), false);
   all(more, true);
 });
@@ -223,4 +263,33 @@ test('a source with plenty of past video starts with the full delay', async () =
   const result = await simulate({ past: 60, seconds: 60, vote: () => null });
   expect(result.hold).toBe(45);
   expect(result.lowest).toBeGreaterThanOrEqual(4);
+});
+
+describe('second opinion', () => {
+  const { SecondOpinion, unsure } = require('../src/services/noads/SecondOpinion');
+  const pictures = (n) => Buffer.alloc(n * 224 * 224 * 3);
+  const looks = (from, scores) => scores.map((score, i) => ({ time: from + i * 2, score }));
+
+  test('only unsure moments are asked, one answer covers the next seconds', async () => {
+    const ask = jest.fn(async () => 4);
+    const second = new SecondOpinion('NFL', { ask, enabled: () => true });
+    const clear = looks(0, [-7, -6]); await second.review(clear, pictures(2));
+    expect(ask).not.toHaveBeenCalled();
+    const a = looks(4, [-1, 0.5]); await second.review(a, pictures(2));
+    const b = looks(8, [-2, -1]); await second.review(b, pictures(2));
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect([...a, ...b].every((item) => item.score === 4)).toBe(true);
+    await second.review(looks(12, [-1, -1]), pictures(2));
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  test('no answer, or switched off: the picture model keeps its vote', async () => {
+    const down = looks(0, [-1, 1]);
+    await new SecondOpinion('NFL', { ask: async () => null, enabled: () => true }).review(down, pictures(2));
+    expect(down.map((item) => item.score)).toEqual([-1, 1]);
+    const ask = jest.fn();
+    await new SecondOpinion('NFL', { ask, enabled: () => false }).review(looks(0, [0]), pictures(1));
+    expect(ask).not.toHaveBeenCalled();
+    expect(unsure([])).toBe(false);
+  });
 });

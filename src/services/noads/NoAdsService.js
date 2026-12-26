@@ -3,10 +3,10 @@
 /**
  * Homelab fork: a delayed copy of Best Stream with commercial breaks covered.
  *
- * One session per game downloads the chosen source, looks at every keyframe for
- * the broadcast's scoreboard, and publishes HOLD_S behind it, at playing speed.
- * The delay is what makes it accurate: when a part is published it is already
- * known whether the scoreboard came back (a replay) or stayed away (a break).
+ * One session per game downloads the chosen source, shows its keyframes to the
+ * picture model, and publishes HOLD_S behind it, at playing speed. The delay is
+ * what makes it accurate: when a part is published it is already known what
+ * followed it. The older scoreboard detector is off unless NO_ADS_SCOREBOARD=on.
  *
  * Playback starts at once, with whatever delay the source's past video allows.
  * The rest of HOLD_S is made up behind the first cover screen, never by waiting.
@@ -23,6 +23,7 @@ const { bestSnapshot, localFetch } = require('../BestStreamService');
 const { ScoreboardDetector, W, H } = require('./ScoreboardDetector');
 const { BreakJudge, BREAK_S, MAX_BREAK_S } = require('./BreakJudge');
 const vision = require('./VisionClient');
+const { SecondOpinion } = require('./SecondOpinion');
 const library = require('./ScoreboardLibrary');
 const playbackLog = require('../PlaybackLog');
 const ts = require('./TsParser');
@@ -39,11 +40,14 @@ const IDLE_MS = 45000;
 const STALL_MS = 60000;
 const READY_TIMEOUT_MS = 25000;
 const FAILED_TTL_MS = 5 * 60 * 1000;
+const SLOW_START_TTL_MS = 15000; // sources still being looked up, e.g. just after a restart
 const MAX_SEGMENT_BYTES = 48 * 1024 * 1024;
 const MAX_SESSIONS = Math.max(1, parseInt(process.env.NO_ADS_MAX_GAMES || '2', 10) || 2);
 const ROOT = path.join(process.env.NO_ADS_DIR || os.tmpdir(), 'nuvio-no-ads');
 const NO_ADS_PATH = '/api/manifest/noads/';
 const sessions = new Map();    // eventId -> Session
+
+const useScoreboard = () => process.env.NO_ADS_SCOREBOARD === 'on';
 
 function enabled() {
   return process.env.NO_ADS === 'on';
@@ -131,6 +135,7 @@ class Session {
     this.now = deps.now || Date.now;
     this.id = crypto.randomBytes(8).toString('hex');
     this.dir = path.join(ROOT, this.id);
+    this.scoreboard = useScoreboard();
     this.detector = new ScoreboardDetector(library.load(), () => playbackLog.log('scoreboard_learned', { game: eventId, afterS: Math.round(this.clock) }));
     this.parts = [];       // analysed, not yet published
     this.judge = new BreakJudge({
@@ -142,8 +147,10 @@ class Session {
       onLost: () => {
         playbackLog.log('break_too_long', { game: eventId });
         this.detector.reset();
+        this.judge.visibleS = 0;
       },
     });
+    this.second = new SecondOpinion(deps.sport || 'NFL or NBA');
     this.vote = null;      // last answer of the picture model: { at, score }
     this.holdS = HOLD_S;   // how far behind the source this session is
     this.breakS = 0;       // how far into its bounce the cover screen is
@@ -171,8 +178,9 @@ class Session {
     return this;
   }
 
-  fail(reason) {
+  fail(reason, retryMs = FAILED_TTL_MS) {
     if (this.failed || this.stopped) return;
+    this.retryMs = retryMs;
     this.failed = reason;
     this.failedAt = Date.now();
     playbackLog.log('no_ads_fallback', { game: this.eventId, reason });
@@ -183,7 +191,7 @@ class Session {
   stop() {
     if (this.stopped) return;
     this.stopped = true;
-    if (!this.failed) console.log(`[noads] ${this.eventId}: stopped after ${Math.round(this.clock)} s, covered ${Math.round(this.hiddenS)} s`);
+    if (!this.failed) console.log(`[noads] ${this.eventId}: stopped after ${Math.round(this.clock)} s, covered ${Math.round(this.hiddenS)} s, ${this.second.calls} second opinions`);
     this.cleanup();
   }
 
@@ -279,6 +287,8 @@ class Session {
       // count as missing and the game would be hidden.
       this.detector.sourceChanged();
       this.judge.reset();
+      this.judge.visibleS = 0;
+      this.second.reset();
       this.vote = null;
     } else {
       list = segments.filter((item) => item.sequence > this.lastSequence);
@@ -322,9 +332,13 @@ class Session {
     for (let i = 0; i < total; i++) {
       const at = info.keyframes[i] ? ts.elapsed(info.pts, info.keyframes[i].pts) : (segment.duration * i) / total;
       const time = this.clock + Math.max(0, at);
-      looks.push({ at, time, visible: this.detector.push(frames.subarray(i * W * H, (i + 1) * W * H), time), score: null });
+      looks.push({ at, time, visible: this.scoreboard ? this.detector.push(frames.subarray(i * W * H, (i + 1) * W * H), time) : null, score: null });
     }
-    if (look) await this.ask(looks, pictures);
+    if (look) {
+      await this.ask(looks, pictures);
+      // Not while starting: the viewer is waiting.
+      if (this.playable) await this.second.review(looks, pictures);
+    }
 
     // Cut points: keyframes at least MIN_PART_S apart. The first part starts with the segment.
     const cuts = [{ at: 0, offset: info.start, pts: info.pts, seen: null, votes: [] }];
@@ -500,7 +514,7 @@ class Session {
 /** Playlist text, or null when the plain Best Stream should be served instead. */
 async function noAdsPlaylist(eventId, requestBase) {
   let session = sessions.get(eventId);
-  if (session && (session.stopped || (session.failed && Date.now() - session.failedAt > FAILED_TTL_MS))) {
+  if (session && (session.stopped || (session.failed && Date.now() - session.failedAt > session.retryMs))) {
     sessions.delete(eventId);
     session = null;
   }
@@ -514,7 +528,7 @@ async function noAdsPlaylist(eventId, requestBase) {
   session.usedAt = Date.now();
   const deadline = Date.now() + READY_TIMEOUT_MS;
   while (session.active && !session.playable) {
-    if (Date.now() > deadline) { session.fail('took too long to start'); return null; }
+    if (Date.now() > deadline) { session.fail('took too long to start', SLOW_START_TTL_MS); return null; }
     session.usedAt = Date.now();
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
