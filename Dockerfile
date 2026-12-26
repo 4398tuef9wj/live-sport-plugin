@@ -2,6 +2,9 @@ FROM node:22-slim
 
 WORKDIR /app
 
+# Homelab fork: the no-ads row reads keyframes and draws the cover screen.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+
 # Copy package configs and install dependencies
 COPY package*.json ./
 RUN npm install

@@ -46,13 +46,30 @@ test('best stream skips dead sources and fails over when the chosen one dies', a
   state.rows = ['e1', 'e2', 'e3']; state.dead.add('e1');
   expect(await bestPlaylist('nuvio_sport_a', BASE)).toContain('url=e2');
   state.dead.add('e2');
-  expect(await bestPlaylist('nuvio_sport_a', BASE)).toContain('url=e3');
+  const start = Date.now();
+  let text = '';
+  for (let poll = 1; poll < 6 && !text.includes('url=e3'); poll++) {
+    jest.spyOn(Date, 'now').mockImplementation(() => start + poll * 4000);
+    text = await bestPlaylist('nuvio_sport_a', BASE);
+    expect(text).toContain('#EXTM3U'); // players never see the failure
+  }
+  expect(text).toContain('url=e3');
+  expect(text).toMatch(/url=e2\n(?:.*\n)*?#EXT-X-DISCONTINUITY\n(?:.*\n)*?.*url=e3/);
+});
+
+test('best stream never picks a betting channel listed under a game', async () => {
+  state.rows = ['SPORTSGRID', 'z1'];
+  expect(await bestPlaylist('nuvio_sport_grid', BASE)).toContain('url=z1');
+  state.rows = ['SPORTSGRID'];
+  expect(await bestPlaylist('nuvio_sport_grid2', BASE)).toBeNull();
+  expect(await bestPlaylist('nuvio_sport_cdn_ch_xx_sportsgrid', BASE)).toContain('url=SPORTSGRID');
 });
 
 test('best stream replaces a frozen feed', async () => {
   state.rows = ['f1', 'f2']; state.frozen.add('f1');
   const start = Date.now();
   expect(await bestPlaylist('nuvio_sport_b', BASE)).toContain('url=f1');
+  jest.spyOn(Date, 'now').mockImplementation(() => start + 4000);
   await bestPlaylist('nuvio_sport_b', BASE);
   jest.spyOn(Date, 'now').mockImplementation(() => start + 40000);
   expect(await bestPlaylist('nuvio_sport_b', BASE)).toContain('url=f2');
@@ -61,7 +78,9 @@ test('best stream replaces a frozen feed', async () => {
 test('single-variant master is flattened and an expired variant is refreshed', async () => {
   state.rows = ['master1']; state.child = 'c1';
   expect(await bestPlaylist('nuvio_sport_c', BASE)).toContain('hlschunk?url=c1');
-  state.dead.add('c1'); state.child = 'c2';
+  state.dead.add('c1'); state.child = 'c2'; sequence.c2 = sequence.c1;
+  const start = Date.now();
+  jest.spyOn(Date, 'now').mockImplementation(() => start + 4000);
   expect(await bestPlaylist('nuvio_sport_c', BASE)).toContain('hlschunk?url=c2');
 });
 

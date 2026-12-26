@@ -11,9 +11,12 @@
  *   add-on origin without custom headers.
  */
 const express = require('express');
+const fs = require('fs');
 const router = express.Router();
 const { getRequestBaseUrl } = require('../config');
 const { bestPlaylist, findWorkingStreams } = require('../services/BestStreamService');
+const playbackLog = require('../services/PlaybackLog');
+const { noAdsPlaylist, noAdsEntry } = require('../services/noads/NoAdsService');
 
 function escapeHtml(value) {
   return String(value == null ? '' : value)
@@ -69,8 +72,45 @@ router.get('/api/manifest/best/:file', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!eventId.startsWith('nuvio_sport_') || eventId.length > 300) return res.status(400).type('text').send('Invalid match id');
   const playlist = await bestPlaylist(eventId, getRequestBaseUrl(req)).catch(() => null);
+  playbackLog.served(req, { ok: Boolean(playlist), kind: 'playlist' });
   if (!playlist) return res.status(404).type('text').send('No working stream right now');
   res.type('application/vnd.apple.mpegurl').send(playlist);
+});
+
+// Best Stream about a minute late with commercial breaks covered (NoAdsService).
+router.get('/api/manifest/noads/:file', async (req, res) => {
+  const eventId = String(req.params.file || '').replace(/\.m3u8$/, '');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  if (process.env.NO_ADS !== 'on') return res.status(404).type('text').send('Not enabled');
+  if (!eventId.startsWith('nuvio_sport_') || eventId.length > 300) return res.status(400).type('text').send('Invalid match id');
+  const base = getRequestBaseUrl(req);
+  let playlist = await noAdsPlaylist(eventId, base).catch(() => null);
+  if (!playlist) playlist = await bestPlaylist(eventId, base).catch(() => null);
+  playbackLog.served(req, { ok: Boolean(playlist), kind: 'playlist' });
+  if (!playlist) return res.status(404).type('text').send('No working stream right now');
+  res.type('application/vnd.apple.mpegurl').send(playlist);
+});
+
+router.get('/api/manifest/noads/:session/:file', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const number = /^(\d{1,12})\.ts$/.exec(String(req.params.file));
+  const entry = number && noAdsEntry(String(req.params.session), Number(number[1]));
+  if (!entry) return res.status(404).type('text').send('Expired');
+  fs.stat(entry.file, (error, stat) => {
+    if (error) return res.status(404).type('text').send('Expired');
+    const end = entry.end === null ? stat.size : entry.end;
+    const tables = entry.tables || Buffer.alloc(0);
+    res.setHeader('Content-Type', 'video/mp2t');
+    res.setHeader('Cache-Control', 'public, max-age=120');
+    res.setHeader('Content-Length', tables.length + end - entry.start);
+    if (req.method === 'HEAD') return res.end();
+    if (tables.length) res.write(tables);
+    const file = fs.createReadStream(entry.file, { start: entry.start, end: end - 1 });
+    file.on('error', () => res.destroy());
+    res.on('close', () => file.destroy());
+    return file.pipe(res);
+  });
 });
 
 router.get('/play/:id', async (req, res) => {

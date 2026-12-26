@@ -196,7 +196,8 @@ function rewriteHlsUri(segmentUri, manifestUrl, opts = {}) {
   const proxyPlainTs = ['1', 'true', 'on', 'yes'].includes(String(process.env.PROXY_PLAIN_TS || '').trim().toLowerCase());
   if (proxyPlainTs && !absoluteUrl.includes('/api/hlschunk')) {
     const cleanUrl = absoluteUrl.replace(/#\.ts$/i, '');
-    let chunkPath = `/api/hlschunk?url=${encodeURIComponent(cleanUrl)}`;
+    // The .ts name matters: ffmpeg-based players refuse segments without it.
+    let chunkPath = `/api/hlschunk/video.ts?url=${encodeURIComponent(cleanUrl)}`;
     if (referer) chunkPath += `&referer=${encodeURIComponent(referer)}`;
     if (origin) chunkPath += `&origin=${encodeURIComponent(origin)}`;
     if (userAgent) chunkPath += `&hlsua=${encodeURIComponent(userAgent)}`;

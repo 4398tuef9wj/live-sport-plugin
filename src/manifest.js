@@ -9,7 +9,7 @@ const { addonBuilder } = require('stremio-addon-sdk');
 const manifest = {
   id: 'community.nuvio.live-sports',
   version: '3.1.4',
-  name: '🏆 Nuvio Live Sports',
+  name: process.env.ADDON_NAME || '🏆 Nuvio Live Sports',
   description:
     'The ultimate live sports aggregator. Stream live Football, NBA, NFL, NHL, F1, and more. ' +
     'Aggregates high-speed live streams and 24/7 sports TV networks with zero-lag playback.',

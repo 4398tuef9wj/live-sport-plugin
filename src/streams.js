@@ -1,7 +1,8 @@
 const container = require('./container');
 const SportsProfile = require('./services/SportsProfile');
 const { parseEventId } = require('./services/EventId');
-const { BEST_PATH, normalizeCandidateUrl, dropDeadStreams } = require('./services/BestStreamService');
+const { BEST_PATH, normalizeCandidateUrl, dropDeadStreams, isOffGameChannel } = require('./services/BestStreamService');
+const { NO_ADS_PATH, supportsNoAds } = require('./services/noads/NoAdsService');
 const ChannelCountryService = require('./services/ChannelCountryService');
 const ChannelIdentityService = require('./services/ChannelIdentityService');
 const { withRetry, isTransientStatus, isTransientError, createAttemptTimeoutError } = require('./services/retry');
@@ -2397,14 +2398,27 @@ async function handleStream(type, id, config) {
     streams.length = 0;
     streams.push(...alive);
   }
+  if (!isTvChannel) {
+    // Betting and talk channels go last: they are not the game.
+    const offGame = streams.filter(isOffGameChannel);
+    if (offGame.length) streams.splice(0, streams.length, ...streams.filter(s => !isOffGameChannel(s)), ...offGame);
+  }
   if (type === 'tv' && !episodeIndex && !isReplayRequest &&
-      streams.some(s => normalizeCandidateUrl(s.url, BASE_URL))) {
+      streams.some(s => normalizeCandidateUrl(s.url, BASE_URL) && (isTvChannel || !isOffGameChannel(s)))) {
     streams.unshift({
       name: '⭐ Best Stream',
       title: '▶️ Plays the best working source\nSkips dead links automatically',
       url: `${BASE_URL}${BEST_PATH}${encodeURIComponent(id)}.m3u8`,
       behaviorHints: { notWebReady: false, bingeGroup: `nuvio_sport_${matchId}_best` }
     });
+    if (!isTvChannel && supportsNoAds(match) && Number(match.date) <= Date.now() + PREMATCH_LEAD_MS) {
+      streams.unshift({
+        name: '⭐ Best Stream w/ No Commercials',
+        title: '🔇 Covers commercial breaks\nAbout a minute behind live',
+        url: `${BASE_URL}${NO_ADS_PATH}${encodeURIComponent(id)}.m3u8`,
+        behaviorHints: { notWebReady: false, bingeGroup: `nuvio_sport_${matchId}_noads` }
+      });
+    }
   }
 
   // Verification now happens once per mint (mintVerifiedSources), not per request.

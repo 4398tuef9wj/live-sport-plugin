@@ -36,6 +36,29 @@ Base: upstream `rajhodedara/live-sport-plugin` at commit `61d8207` (2026-12-14).
    - Before kickoff only rows proven to work are listed.
    - Set `MATCHES_CACHE_PATH` to a mounted path, or the game list is empty for about a minute after each rebuild.
 
+7. **Reliable playback for several viewers**
+   - `src/services/SegmentRelay.js`: every segment is downloaded once and shared. Downloads (not viewers) are limited by `MAX_SEGMENT_DOWNLOADS` (16) and queue; dropped downloads are retried and continued. Cache size `SEGMENT_CACHE_MB` (256).
+   - `BestStreamService.Timeline`: Best Stream has its own numbering, so changing source is a marked cut. The newest 12 to 20 s are held back and published at playing speed, because some sources deliver in bursts.
+   - `routes/manifest.js`: a source that fails for a moment gets its last good playlist repeated for up to 20 s.
+   - Segments are named `/api/hlschunk/video.ts`: ffmpeg-based players refuse names without a video extension.
+   - Betting and talk channels listed under a game go last and are never picked as Best Stream.
+
+8. **Best Stream w/ No Commercials (`NO_ADS=on`, needs ffmpeg)**
+   - `src/services/noads/`: NFL and NBA only. The server learns where the scoreboard is, and covers any stretch of 35 s or more without it. About a minute behind live.
+   - Shows the game when unsure: before a scoreboard is known, after 5 minutes without one, and for unsupported streams.
+   - `NO_ADS_MAX_GAMES` (2) games at once; further games get the plain Best Stream. `NO_ADS_LIBRARY=/app/data/scoreboards.json` remembers scoreboards between games.
+
+   - `BreakJudge.js` holds the rules. `vision/` is an optional CLIP ViT-B/32 service (`NO_ADS_VISION_URL`), asked only while the scoreboard is missing or unknown. Without it the scoreboard decides alone.
+   - Runs only while someone plays the row; stops 45 s after the last viewer.
+   - The cover is a bouncing "Be right back" (`bounce()` in `NoAdsService.js`).
+
+9. **Smooth sources first (`StreamSmoothness.js`, needs ffmpeg)**
+   - One segment per source is checked for lost and repeated frames when a stream list is opened. Best Stream prefers smooth, then sharp sources, and leaves one that turns choppy.
+
+10. **Playback log (`PLAYBACK_LOG_DIR`)**
+   - JSON lines, one file a day, 7 days. Source host names and a daily viewer hash; no links, tokens or addresses.
+   - `ADDON_NAME` sets the name shown in the player.
+
 ## Deploy
 
 Build with the repository Dockerfile and set:

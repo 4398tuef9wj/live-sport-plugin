@@ -9,6 +9,8 @@ const http = require('http');
 const https = require('https');
 const { checkOutboundUrl, rejectBlockedUrl } = require('../services/OutboundUrlGuard');
 const { pipeline } = require('stream');
+const { createSegmentUncloakStream } = require('../services/SegmentUncloak');
+const segmentRelay = require('../services/SegmentRelay');
 const router = express.Router();
 
 const hlsChunkHttpsAgent = new https.Agent({
@@ -259,82 +261,11 @@ router.get('/api/mp4proxy', async (req, res) => {
   }
 });
 
-function createSegmentUncloakStream() {
-  const { Transform } = require('stream');
-  let buffered = Buffer.alloc(0);
-  let stripping = true;
-
-  return new Transform({
-    transform(chunk, encoding, callback) {
-      if (!stripping) {
-        this.push(chunk);
-        return callback();
-      }
-
-      buffered = Buffer.concat([buffered, chunk]);
-
-      // Direct clean TS packet
-      if (buffered.length >= 4 && buffered[0] === 0x47) {
-        stripping = false;
-        this.push(buffered);
-        return callback();
-      }
-
-      // PNG cloaked TS (WatchFooty / sportsembed) - starts with \x89PNG
-      if (buffered.length >= 4 && buffered[0] === 0x89 && buffered[1] === 0x50 && buffered[2] === 0x4e && buffered[3] === 0x47) {
-        const iend = buffered.indexOf(Buffer.from('IEND'));
-        if (iend >= 0 && iend + 8 <= buffered.length) {
-          stripping = false;
-          this.push(buffered.subarray(iend + 8));
-          return callback();
-        }
-        return callback();
-      }
-
-      // RIFF / WEBP cloaked TS (Streamed.pk / TikTok CDN)
-      if (buffered.length >= 12 && buffered[0] === 0x52 && buffered[1] === 0x49 && buffered[2] === 0x46 && buffered[3] === 0x46) {
-        const exif = buffered.indexOf(Buffer.from('EXIF'));
-        if (exif >= 0 && exif + 8 <= buffered.length) {
-          stripping = false;
-          this.push(buffered.subarray(exif + 8));
-          return callback();
-        }
-        if (buffered.length >= 43 && buffered[42] === 0x47) {
-          stripping = false;
-          this.push(buffered.subarray(42));
-          return callback();
-        }
-        return callback();
-      }
-
-      // General scan for TS 188-byte sync byte pattern (verify at least 2 consecutive sync points)
-      for (let i = 0; i < Math.min(buffered.length, 65536); i++) {
-        if (buffered[i] === 0x47 && i + 188 < buffered.length && buffered[i + 188] === 0x47) {
-          if (i + 376 >= buffered.length || buffered[i + 376] === 0x47) {
-            stripping = false;
-            this.push(buffered.subarray(i));
-            return callback();
-          }
-        }
-      }
-
-      // If more than 128KB collected without sync byte, pass through as-is
-      if (buffered.length > 131072) {
-        stripping = false;
-        this.push(buffered);
-        return callback();
-      }
-
-      callback();
-    },
-    flush(callback) {
-      if (stripping && buffered.length > 0) {
-        this.push(buffered);
-      }
-      callback();
-    }
-  });
-}
+// Same endpoint under a .ts name, for players that check the file extension.
+router.all('/api/hlschunk/video.ts', (req, res, next) => {
+  req.url = req.url.replace('/api/hlschunk/video.ts', '/api/hlschunk');
+  next();
+});
 
 router.get('/api/hlschunk', async (req, res) => {
   const targetUrl = req.query.url;
@@ -344,6 +275,11 @@ router.get('/api/hlschunk', async (req, res) => {
   if (!targetUrl) return res.status(400).send('Missing url');
 
   if (typeof targetUrl !== 'string') return res.status(400).send('Invalid url');
+  // Whole segments are downloaded once and shared by every viewer. Only byte
+  // ranges still take the one-to-one path below.
+  if (req.method === 'GET' && (!req.headers.range || req.headers.range === 'bytes=0-')) {
+    return segmentRelay.serve(req, res, { url: targetUrl, referer, origin, userAgent: hlsUserAgent });
+  }
   if (activeHlsChunks >= MAX_HLSCHUNK_CONCURRENT) {
     res.setHeader('Retry-After', '2');
     return res.status(503).send('Too many concurrent stream segments');

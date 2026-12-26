@@ -20,6 +20,7 @@ const { safeFetch: _safeFetch } = require('../impitClient');
 const { getRequestBaseUrl } = require('../config');
 const { manifestUserAgent } = require('../services/ManifestUserAgent');
 const { describeManifestError } = require('../services/ManifestDiag');
+const playbackLog = require('../services/PlaybackLog');
 
 // Variant BANDWIDTH declarations seen in master playlists, keyed by the
 // absolute upstream URL of the child media playlist. When that child is served
@@ -28,6 +29,24 @@ const { describeManifestError } = require('../services/ManifestDiag');
 // the true per-segment length moments later; this only shapes the estimate).
 const VARIANT_BITRATE_CACHE_MAX = 1000;
 const variantBitrateCache = new Map();
+
+// Homelab fork: a source that hiccups for a moment used to answer 404 for 15 s,
+// which makes players give up. The last good live playlist is served instead for
+// up to STALE_MS; players simply poll again. X-No-Stale asks for the truth.
+const STALE_MS = 20000;
+const lastGood = new Map();
+function staleBody(cacheKey, req) {
+  const good = lastGood.get(cacheKey);
+  return good && !req.headers['x-no-stale'] && Date.now() - good.at < STALE_MS ? good.body : null;
+}
+function sendStale(res, body, targetUrl) {
+  playbackLog.log('playlist_stale', { source: playbackLog.host(targetUrl) });
+  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Manifest-Cache', 'STALE');
+  return res.send(body);
+}
 
 router.get(['/api/manifest', '/api/manifest.m3u8'], async (req, res) => {
   const targetUrl = req.query.url;
@@ -57,6 +76,8 @@ router.get(['/api/manifest', '/api/manifest.m3u8'], async (req, res) => {
   const cacheKey = JSON.stringify([targetUrl, referer, origin, userAgent, rck || '', requestBaseUrl]);
   const entry = manifestCacheGet(cacheKey);
   if (entry && entry.negative) {
+    const stale = staleBody(cacheKey, req);
+    if (stale) return sendStale(res, stale, targetUrl);
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('X-Manifest-Cache', 'NEGATIVE');
     return res.status(entry.status).send(entry.body);
@@ -189,6 +210,11 @@ router.get(['/api/manifest', '/api/manifest.m3u8'], async (req, res) => {
           bitrate: out.includes('#EXT-X-STREAM-INF') ? undefined : variantBitrateCache.get(effectiveUrl)
         });
         if (cacheable) manifestCacheSet(cacheKey, rewrittenResult, dynamicTtl);
+        if (isLive && !isMaster) {
+          lastGood.delete(cacheKey);
+          lastGood.set(cacheKey, { body: rewrittenResult, at: Date.now() });
+          if (lastGood.size > 300) lastGood.delete(lastGood.keys().next().value);
+        }
         return { body: rewrittenResult, cacheable };
       })().finally(() => {
         manifestInFlight.delete(cacheKey);
@@ -214,6 +240,12 @@ router.get(['/api/manifest', '/api/manifest.m3u8'], async (req, res) => {
       return res.status(503).send('Outbound capacity temporarily exhausted');
     }
     if (err.code === 'ERR_OUTBOUND_BLOCKED') return res.status(403).json({ error: 'Blocked outbound URL', reason: err.reason });
+    playbackLog.log('playlist_fail', { source: playbackLog.host(targetUrl), status: err.statusCode, reason: String(err.message).replace(/https?:\S+/g, '').slice(0, 120) });
+    const stale = err.message === 'Upstream anti-piracy tripwire triggered' ? null : staleBody(cacheKey, req);
+    if (stale) {
+      manifestCacheSetNegative(cacheKey, 404, 'Stream not found or expired', 3000);
+      return sendStale(res, stale, targetUrl);
+    }
     // Failures are negatively cached (15 s) so player polls stop hammering the dead upstream.
     // In parallel, drop the originating resolve-cache entry so the next click mints fresh.
     notifyResolveCacheOfDeadStream(req.originalUrl || req.url);

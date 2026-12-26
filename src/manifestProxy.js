@@ -49,9 +49,9 @@ function evictManifestCacheIfNeeded() {
 
 // Negative caching: dead upstreams (non-m3u8 body / fetch failure) are stored
 // briefly so player polls stop re-fetching them until the entry expires.
-function manifestCacheSetNegative(key, status, body) {
+function manifestCacheSetNegative(key, status, body, ttlMs = MANIFEST_NEGATIVE_TTL_MS) {
   const now = Date.now();
-  manifestCache.set(key, { negative: true, status, body, expiresAt: now + MANIFEST_NEGATIVE_TTL_MS, lastAccess: now });
+  manifestCache.set(key, { negative: true, status, body, expiresAt: now + ttlMs, lastAccess: now });
   evictManifestCacheIfNeeded();
 }
 
