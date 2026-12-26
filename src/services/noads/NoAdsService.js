@@ -8,6 +8,9 @@
  * The delay is what makes it accurate: when a part is published it is already
  * known whether the scoreboard came back (a replay) or stayed away (a break).
  *
+ * Playback starts at once, with whatever delay the source's past video allows.
+ * The rest of HOLD_S is made up behind the first cover screen, never by waiting.
+ *
  * What counts as a break is decided in BreakJudge. It fails open: when unsure the
  * game is shown, and anything unsupported falls back to the plain Best Stream.
  */
@@ -71,10 +74,6 @@ function run(command, args, { second = false, timeoutMs = 20000 } = {}) {
       else reject(new Error(`${command} exited ${code}: ${err.slice(0, 200)}`));
     });
   });
-}
-
-function still({ width, height }, length) {
-  return { inputs: ['-loop', '1', '-framerate', '10', '-t', length, '-i', assetPath('ready.png')], filter: `[0:v]scale=${width}:${height},format=yuv420p[out]` };
 }
 
 /**
@@ -146,6 +145,7 @@ class Session {
       },
     });
     this.vote = null;      // last answer of the picture model: { at, score }
+    this.holdS = HOLD_S;   // how far behind the source this session is
     this.breakS = 0;       // how far into its bounce the cover screen is
     this.entries = [];     // published
     this.files = [];       // { file, until } to remove
@@ -270,7 +270,7 @@ class Session {
         list.unshift(segments[i]);
         seconds += segments[i].duration;
       }
-      this.missing = Math.max(0, HOLD_S + START_S - seconds);
+      this.holdS = Math.max(0, Math.min(HOLD_S, seconds - START_S));
     } else if (switched || restarted) {
       list = segments.slice(-2);
       this.breakNext = true;
@@ -386,12 +386,12 @@ class Session {
   }
 
   /** One piece of cover screen, continuing the source's clock. `bounceAt`: seconds into the break. */
-  async slate(format, pts, duration, bounceAt = null) {
+  async slate(format, pts, duration, bounceAt) {
     const file = path.join(this.dir, `c${crypto.randomBytes(6).toString('hex')}.ts`);
     const length = duration.toFixed(3);
     const sound = format.rate > 0;
-    const { inputs, filter } = bounceAt === null ? still(format, length) : bounce(format, length, bounceAt);
-    const soundInput = bounceAt === null ? 1 : COLOURS + 1;
+    const { inputs, filter } = bounce(format, length, bounceAt);
+    const soundInput = COLOURS + 1;
     await run('ffmpeg', ['-v', 'error', '-y', '-threads', '1', ...inputs,
       ...(sound ? ['-f', 'lavfi', '-t', length, '-i', `anullsrc=r=${format.rate}:cl=${format.channels === 1 ? 'mono' : 'stereo'}`] : []),
       '-filter_complex', filter, '-map', '[out]', ...(sound ? ['-map', `${soundInput}:a`] : []), '-t', length,
@@ -402,30 +402,25 @@ class Session {
     return { file, record: this.files[this.files.length - 1] };
   }
 
-  async publish() {
-    if (this.missing > 0 && this.parts.length) {
-      // The source keeps too little past video, so playback opens on a waiting screen.
-      const first = this.parts[0];
-      const count = Math.ceil(this.missing / 4);
-      this.missing = 0;
-      for (let i = count; i > 0; i--) {
-        const pts = (first.pts - i * 4 * ts.CLOCK + ts.WRAP) % ts.WRAP;
-        const { file, record } = await this.slate(first.format, pts, 4);
-        this.append({ kind: 'cover', file, record, start: 0, end: null, duration: 4, discontinuity: false });
-      }
-    }
+  /** Seconds of source that may be out by now: the source's clock, holdS late, at playing speed. */
+  due() {
     const edge = Math.max(this.edge || 0, this.clock);
-    if (!this.anchor) this.anchor = { at: this.now(), base: edge - HOLD_S };
-    let limit = this.anchor.base + (this.now() - this.anchor.at) / 1000;
-    if (edge - limit > HOLD_S + 20) {
-      limit = edge - HOLD_S - 10;
-      this.anchor = { at: this.now(), base: limit };
-    }
+    if (!this.anchor) this.anchor = { at: this.now(), base: edge - this.holdS };
+    const due = this.anchor.base + (this.now() - this.anchor.at) / 1000;
+    if (edge - due <= this.holdS + 20) return due;
+    this.anchor = { at: this.now(), base: edge - this.holdS - 10 };
+    return this.anchor.base;
+  }
+
+  async publish() {
     while (this.parts.length && this.active) {
       const head = this.parts[0];
-      if (head.ad === undefined || this.published + head.duration > limit + 0.01) return;
-      // Publish a segment only when all of it is judged, so it is not cut needlessly.
-      if (this.parts.some((part) => part.file === head.file && part.ad === undefined)) return;
+      if (this.published + head.duration > this.due() + 0.01) return;
+      // Too little delay yet to know: never let the player run dry over it.
+      for (const part of this.parts) {
+        if (part.file !== head.file) break;
+        if (part.ad === undefined) part.ad = Boolean(this.judge.covering);
+      }
       // Join neighbouring parts of one source segment that share a verdict.
       let count = 1;
       while (count < this.parts.length && this.parts[count].file === head.file && this.parts[count].ad === head.ad) count++;
@@ -433,16 +428,27 @@ class Session {
       const duration = group.reduce((sum, part) => sum + part.duration, 0);
       const base = { duration, discontinuity: head.discontinuity };
       if (head.ad) {
-        const { file, record } = await this.slate(head.format, head.pts, duration, this.breakS);
-        this.breakS += duration;
-        this.append({ ...base, kind: 'cover', file, record, start: 0, end: null });
+        await this.cover(head, duration, base);
         this.hiddenS += duration;
+        // Behind the cover the delay can grow without anybody missing a second.
+        const extra = Math.min(HOLD_S - this.holdS, duration);
+        if (extra >= 1) {
+          await this.cover(head, extra, { duration: extra, discontinuity: true });
+          this.holdS += extra;
+          this.anchor.base -= extra;
+        }
       } else {
         this.breakS = 0;
         this.append({ ...base, kind: 'game', file: head.file, record: head.record, start: head.start, end: group[count - 1].end, tables: head.start > 0 ? head.info.tables : null });
       }
       this.published += duration;
     }
+  }
+
+  async cover(head, duration, entry) {
+    const { file, record } = await this.slate(head.format, head.pts, duration, this.breakS);
+    this.breakS += duration;
+    this.append({ ...entry, kind: 'cover', file, record, start: 0, end: null });
   }
 
   append(entry) {

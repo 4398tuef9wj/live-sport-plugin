@@ -106,6 +106,10 @@ router.get('/api/manifest/noads/:session/:file', (req, res) => {
     res.setHeader('Content-Length', tables.length + end - entry.start);
     if (req.method === 'HEAD') return res.end();
     if (tables.length) res.write(tables);
+    const began = Date.now();
+    let done = false;
+    res.on('finish', () => { done = true; });
+    res.on('close', () => playbackLog.served(req, { bytes: end - entry.start, ms: Date.now() - began, cut: !done, kind: 'segment' }));
     const file = fs.createReadStream(entry.file, { start: entry.start, end: end - 1 });
     file.on('error', () => res.destroy());
     res.on('close', () => file.destroy());

@@ -1,4 +1,5 @@
 process.env.NO_ADS = 'on';
+const fs = require('fs');
 const { ScoreboardDetector, W, H } = require('../src/services/noads/ScoreboardDetector');
 const { Session, parsePlaylist, supportsNoAds } = require('../src/services/noads/NoAdsService');
 const { BreakJudge, BREAK_S, MAX_BREAK_S } = require('../src/services/noads/BreakJudge');
@@ -176,4 +177,50 @@ test('row only for NFL and NBA; betting channels are recognised', () => {
   expect(supportsNoAds({ league: 'Formula 1' })).toBe(false);
   expect(isOffGameChannel({ title: '🏈 SportsBite | 🎬 06:00 | 📺 SPORTSGRID\n📺 Quality: HD' })).toBe(true);
   expect(isOffGameChannel({ title: '🏈 SportsBite | 📺 FanDuel Sports Network' })).toBe(false);
+});
+
+// Plays a source with little past video through the real publishing code, second by second.
+async function simulate({ past, vote, seconds }) {
+  let now = 1e12;
+  const s = new Session('nuvio_sport_x', 'https://a.test', { snapshot: async () => null, fetch: async () => null, now: () => now });
+  fs.mkdirSync(s.dir, { recursive: true });
+  s.slate = async () => ({ file: 'cover', record: {} });
+  const piece = (n) => {
+    const p = { file: `f${n}`, record: {}, info: { tables: null }, format: {}, pts: 0, start: 0, end: 1, duration: 4, seen: vote(n) === null, vote: vote(n), discontinuity: false };
+    s.parts.push(p); s.judge.push(p); s.clock += 4;
+  };
+  const list = Array.from({ length: past / 4 }, (_, i) => ({ sequence: i, duration: 4, url: 'x', discontinuity: false }));
+  s.selectNew(list, 's');
+  s.edge = past;
+  for (let i = 0; i < past / 4; i++) piece(i);
+  await s.publish();
+  const total = () => s.sum; s.sum = 0;
+  const seen = new Set();
+  const timeline = [];
+  const collect = () => { for (const e of s.entries) if (!seen.has(e.number)) { seen.add(e.number); s.sum += e.duration; timeline.push(e.kind); } };
+  collect();
+  const start = total(); let lowest = start;
+  for (let t = 1; t <= seconds; t++) {
+    now += 1000;
+    if (t % 4 === 0) { s.edge = s.clock + 4; piece(past / 4 + t / 4 - 1); }
+    await s.publish(); collect();
+    lowest = Math.min(lowest, total() - t);
+  }
+  return { start, lowest, timeline, hold: s.holdS };
+}
+
+test('a source with 20 s of past video starts with the game at once and never runs dry', async () => {
+  const result = await simulate({ past: 20, seconds: 240, vote: (n) => (n >= 20 && n < 45 ? 6 : null) });
+  expect(result.start).toBeGreaterThanOrEqual(12);
+  expect(result.timeline.slice(0, 3)).toEqual(['game', 'game', 'game']);
+  expect(result.lowest).toBeGreaterThanOrEqual(4);
+  expect(result.timeline).toContain('cover');
+  expect(result.hold).toBeCloseTo(45); // full delay reached behind the first break
+  expect(result.timeline[result.timeline.length - 1]).toBe('game');
+});
+
+test('a source with plenty of past video starts with the full delay', async () => {
+  const result = await simulate({ past: 60, seconds: 60, vote: () => null });
+  expect(result.hold).toBe(45);
+  expect(result.lowest).toBeGreaterThanOrEqual(4);
 });

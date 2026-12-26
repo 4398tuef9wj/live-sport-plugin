@@ -2411,7 +2411,7 @@ async function handleStream(type, id, config) {
       url: `${BASE_URL}${BEST_PATH}${encodeURIComponent(id)}.m3u8`,
       behaviorHints: { notWebReady: false, bingeGroup: `nuvio_sport_${matchId}_best` }
     });
-    if (!isTvChannel && supportsNoAds(match) && Number(match.date) <= Date.now() + PREMATCH_LEAD_MS) {
+    if (!isTvChannel && supportsNoAds(match)) {
       streams.unshift({
         name: '⭐ Best Stream w/ No Commercials',
         title: '🔇 Covers commercial breaks\nAbout a minute behind live',
